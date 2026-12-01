@@ -8,19 +8,58 @@
 #include <vector>
 #include <array>
 #include <cstring>
+#include <cfloat>
 #include "headers/loadshader.hpp" 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include "stb_image.h"
+bool shootRequested = false;
 constexpr int MAX_FRAMES_IN_FLIGHT = 2;
 constexpr uint32_t MAX_OBJECTS = 10;
+	glm::vec3 cameraPosition(2.0f, 0.0f, 2.5f);
 float jumpStrength = 10.0f;
 float velocityY = 0.0f;
 bool isGrounded = true;
+glm::vec3 cameraForward(0.0f, 0.0f, -1.0f);
+
+glm::vec3 cameraRight(-2.5f, 0.0f, 2.0f);
+// create vector of colortints, std::vector of glm::vec3s and store color Tints from screenshot, then set permanent white inside raycasting
+
 #define FOV 45.0f
 glm::vec3 groundSize(15.0f, 0.2f, 15.0f);
 float gravity = 7.0f;
 glm::vec3 globalLightDirection = glm::vec3(-0.2f,-1.0f, -0.3f);
+std::vector<glm::vec4> cubesColorTints = {
+	{0.8f, 0.8f, 0.9f, 1.0f},
+	{1.0f, 0.3f, 0.3f, 1.0f},
+	{0.3f, 1.0f, 0.3f, 1.0f},
+	{0.3f, 0.6f, 1.0f , 1.0f},
+	{1.0f, 0.8f, 0.2f, 1.0f}
+};
+bool intersectUnitCube(glm::vec3 rayOrigin, glm::vec3 rayDir, const glm::mat4& modelMatrix, float& outDistance){
+	glm::mat4 invModel = glm::inverse(modelMatrix);
+	glm::vec3 localOrigin = glm::vec3(invModel * glm::vec4(rayOrigin, 1.0f));
+	glm::vec3 localDir = glm::vec3(invModel * glm::vec4(rayDir, 0.0f));
+	glm::vec3 invDir = 1.0f / localDir;
+	glm::vec3 t1 = (glm::vec3(-0.5f) - localOrigin) * invDir;
+	glm::vec3 t2 = (glm::vec3(0.5f) - localOrigin) * invDir;
+	glm::vec3 tMin = glm::min(t1, t2);
+	glm::vec3 tMax = glm::max(t1, t2);
+	float tNear = glm::max(glm::max(tMin.x, tMin.y), tMin.z);
+	float tFar = glm::min(glm::min(tMax.x, tMax.y), tMax.z);
+	if(tNear <= tFar && tFar >= 0.0f){
+		outDistance = (tNear >= 0.0f)? tNear : tFar;
+		return true;
+	}
+	return false;
+}
+void mouse_button_callback(GLFWwindow* window, int button, int action ,int mods){
+	if(action == GLFW_PRESS){
+		if(button == GLFW_MOUSE_BUTTON_LEFT){
+			shootRequested = true;
+		}
+	}
+}
 struct UBO{
 	glm::mat4 mvp;
 	glm::mat4 worldModel;
@@ -38,10 +77,6 @@ uint32_t findMemoryType(VkPhysicalDevice physicalDevice, uint32_t typeFilter, Vk
   }
   std::cout << "Could not find memory type needed for VBO memory allocation\n";
   return 0;
-}
-bool framebufferResized = false;
-void framebuffer_size_callback(GLFWwindow* window, int width, int height){
-  framebufferResized = true;
 }
 void createBuffer(
     VkDevice device,
@@ -132,8 +167,6 @@ float pitch = 0.0f;
 float lastX = 400.0f;
 float lastY = 300.0f;
 bool firstMouse = true;
-glm::vec3 cameraForward(2.0f, 0.0f, 2.5f);
-glm::vec3 cameraRight(-2.5f, 0.0f, 2.0f);
 
 void mouse_callback(GLFWwindow* window, double xposIn, double yposIn){
 	float xpos = static_cast<float>(xposIn);
@@ -164,8 +197,9 @@ int main(){
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
  GLFWwindow* window = glfwCreateWindow(1600, 900, "Vulkan", nullptr, nullptr);
  glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+
  glfwSetCursorPosCallback(window, mouse_callback);
- glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+ glfwSetMouseButtonCallback(window, mouse_button_callback);
   VkApplicationInfo appInfo{
     .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
     .pNext = nullptr,
@@ -181,12 +215,6 @@ int main(){
     "VK_LAYER_KHRONOS_validation"
   };
 	// SEPARATION
-	int texWidth, texHeight, texChannels;
-	uint8_t* textureData = stbi_load("monkey.png", &texWidth, &texHeight, &texChannels, STBI_rgb_alpha);
-	if(textureData == NULL)
-		std::cout << "Could not load texture\n";
-	else
-		std::cout << "Loaded Texture: " << texHeight << "x"<<texWidth<<"\n";
   VkInstanceCreateInfo instanceCreateInfo{
     .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     .pNext = nullptr,
@@ -410,89 +438,7 @@ uint32_t imageCount;
 		std::cout << "Could not create Descriptor set layout\n";
 	std::vector<VkDescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
 	std::vector<VkDescriptorSet> descriptorSets(MAX_FRAMES_IN_FLIGHT);
-	VkImageCreateInfo textureCreateInfo{
-		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-		.pNext = nullptr,
-		.imageType = VK_IMAGE_TYPE_2D,
-		.format = VK_FORMAT_B8G8R8A8_SRGB,
-		.extent = {
-			.width = static_cast<uint32_t>(texWidth),
-			.height = static_cast<uint32_t>(texHeight),
-			.depth = 1
-		},
-		.mipLevels = 1,
-		.arrayLayers = 1,
-		.samples = VK_SAMPLE_COUNT_1_BIT,
-		.tiling = VK_IMAGE_TILING_OPTIMAL,
-		.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-		.queueFamilyIndexCount = 0,
-		.pQueueFamilyIndices = nullptr,
-		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
-	};
-	VkImage textureImage;
-	if(vkCreateImage(device, &textureCreateInfo, nullptr, &textureImage) == VK_SUCCESS)
-		std::cout << "Created Texture Image\n";
-	else
-		std::cout << "Could not create texture image\n";
-	VkMemoryRequirements textureMemRequirements;
-	vkGetImageMemoryRequirements(device, textureImage, &textureMemRequirements);
-	VkMemoryAllocateInfo textureMemAllocInfo{
-		.sType =VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-		.allocationSize = textureMemRequirements.size,
-		.memoryTypeIndex = findMemoryType(physicalDevice, textureMemRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
-	};
-	VkDeviceMemory textureMemory;
-	if(vkAllocateMemory(device, &textureMemAllocInfo, nullptr, &textureMemory) == VK_SUCCESS)
-		std::cout << "Allocated Texture Memory: " << textureMemRequirements.size << " bytes\n";
-		else
-			std::cout << "Could not allocate texture memory\n";
-	vkBindImageMemory(device, textureImage, textureMemory, 0);
-	VkImageView textureImageView;
-	VkImageViewCreateInfo textureImageViewCreateInfo{
-		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-		.pNext = nullptr,
-		.image = textureImage,
-		.viewType = VK_IMAGE_VIEW_TYPE_2D,
-		.format = VK_FORMAT_B8G8R8A8_SRGB,
-		.components =  VK_COMPONENT_SWIZZLE_IDENTITY,
-		.subresourceRange = {
-			.aspectMask= VK_IMAGE_ASPECT_COLOR_BIT,
-			.baseMipLevel = 0,
-			.levelCount = 1,
-			.baseArrayLayer = 0,
-			.layerCount = 1
-		}
-	};
-	if(vkCreateImageView(device, &textureImageViewCreateInfo, nullptr, &textureImageView) == VK_SUCCESS)
-		std::cout << "Created Texture Image View\n";
-		else
-			std::cout << "Could not create texture image view\n";
-	VkSampler textureSampler;
-	VkSamplerCreateInfo textureSamplerCreateInfo{
-		.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-		.pNext = nullptr,
-		.magFilter = VK_FILTER_LINEAR,
-		.minFilter = VK_FILTER_LINEAR,
-		.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
-		.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-		.mipLodBias = 0.0f,
-		.anisotropyEnable = VK_FALSE,
-		.maxAnisotropy = 0.0f,
-		.compareEnable = VK_FALSE,
-		.compareOp = VK_COMPARE_OP_NEVER,
-		.minLod = 0.0f,
-		.maxLod = 0.0f,
-		.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
-		.unnormalizedCoordinates = VK_FALSE
-	};
-	if(vkCreateSampler(device, &textureSamplerCreateInfo, nullptr, &textureSampler) == VK_SUCCESS)
-		std::cout << "Created Texture Sampler\n";
-	else
-		std::cout << "Could not create texture sampler\n";
-  VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo{
+		 VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo{
     .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
       .pNext = nullptr,
       .flags = 0,
@@ -767,7 +713,6 @@ std::vector<uint32_t> indices = {
 		vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphores[i]);
 	}
   uint32_t currentFrame = 0;
-	glm::vec3 cameraPosition(2.0f, 0.0f, 2.5f);
 	float speed = 0.05f;
 	float currentAngle = 0.0f;
 	VkDeviceSize minAlignment = physicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
@@ -955,20 +900,37 @@ std::vector<uint32_t> indices = {
 		currentAngle += rotationSpeed;
 std::vector<UBO> objects = {
     // 1. Big flat floor
-    { glm::scale(glm::translate(glm::mat4(1.0f), {0.0f, -1.5f, 0.0f}), groundSize), {}, {0.8f, 0.8f, 0.9f, 1.0f}, globalLightDirection },
+    { glm::scale(glm::translate(glm::mat4(1.0f), {0.0f, -1.5f, 0.0f}), groundSize), {},  cubesColorTints[0], globalLightDirection },
     // 2, 3, 4. Spinning cubes
-    { glm::rotate(glm::translate(glm::mat4(1.0f), { 0.0f, 0.0f,  0.0f}), currentAngle, {0, 1, 0}), {}, {1.0f, 0.3f, 0.3f, 1.0f}, globalLightDirection },
-    { glm::rotate(glm::translate(glm::mat4(1.0f), { 3.0f, 0.0f, -2.0f}), currentAngle, {1, 0, 0}), {}, {0.3f, 1.0f, 0.3f, 1.0f}, globalLightDirection },
-    { glm::rotate(glm::translate(glm::mat4(1.0f), {-3.0f, 0.5f, -4.0f}), currentAngle, {0, 0, 1}), {}, {0.3f, 0.6f, 1.0f, 1.0f}, globalLightDirection },
+    { glm::rotate(glm::translate(glm::mat4(1.0f), { 0.0f, 0.0f,  0.0f}), currentAngle, {0, 1, 0}), {}, cubesColorTints[1], globalLightDirection },
+    { glm::rotate(glm::translate(glm::mat4(1.0f), { 3.0f, 0.0f, -2.0f}), currentAngle, {1, 0, 0}), {}, cubesColorTints[2], globalLightDirection },
+    { glm::rotate(glm::translate(glm::mat4(1.0f), {-3.0f, 0.5f, -4.0f}), currentAngle, {0, 0, 1}), {}, cubesColorTints[3], globalLightDirection },
     // 5. Your 5th cube
-    { glm::rotate(glm::translate(glm::mat4(1.0f), { 0.0f, 1.5f, -3.0f}), currentAngle * glm::radians(60.0f), {0.5f, 1.0f, 1.0f}), {}, {1.0f, 0.8f, 0.2f, 1.0f}, globalLightDirection },
+    { glm::rotate(glm::translate(glm::mat4(1.0f), { 0.0f, 1.5f, -3.0f}), currentAngle * glm::radians(60.0f), {0.5f, 1.0f, 1.0f}), {}, cubesColorTints[4], globalLightDirection },
+
 };
+if(shootRequested){
+	shootRequested = false;
+	glm::vec3 origin = cameraPosition;
+	glm::vec3 direction = glm::normalize(cameraForward);
+	for(size_t i=0;i<objects.size();i++){
+		float dist = 0.0f;
+		if(intersectUnitCube(origin, direction, objects[i].mvp, dist)){
+			cubesColorTints[i] = glm::vec4(1.0f);
+			std::cout << "Pierced cube: " << i << " at distance: " << dist << "\n";
+			}
+		}
+	}
+	// objects.size = 5
+	// colortints.size = 4
+	//cubes = 4
+	// i = 0
 		for(size_t i=0;i<objects.size();i++){
       glm::mat4 model = objects[i].mvp;
 			UBO ubo{};
 			ubo.mvp = vp *model;
 			ubo.worldModel = model;
-			ubo.colorTint = objects[i].colorTint;
+			ubo.colorTint = cubesColorTints[i];
       glm::mat3 worldToLocal = glm::mat3(glm::transpose(model));
       glm::vec3 worldViewDir = glm::normalize(cameraPosition - glm::vec3(model[3]));
 
@@ -1077,10 +1039,6 @@ vkDestroyCommandPool(device, pool, nullptr);
   vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
   vkDestroyShaderModule(device, vertex, nullptr);
   vkDestroyShaderModule(device, fragment, nullptr);
-	vkDestroyImage(device, textureImage, nullptr);
-	vkDestroyImageView(device, textureImageView, nullptr);
-	vkFreeMemory(device, textureMemory, nullptr);
-	vkDestroySampler(device, textureSampler, nullptr);
   for(size_t i = 0;i<imageCount;i++){
     vkDestroyImageView(device, swapchainImageViews[i], nullptr);
   }

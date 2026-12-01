@@ -21,7 +21,11 @@ void main(){
 	Normal = normalize(normalMatrix * inNormal);
 
   lightDir = ubo.lightDir;
-  AFragColor =vec4(inColor, 1.0) * ubo.colorTint;
+	if(ubo.colorTint.rgb == vec3(1.0)) {
+		AFragColor = vec4(1.0);
+	}else{
+		AFragColor = vec4(inColor, 1.0) * ubo.colorTint;
+	}
 	viewDir = ubo.viewPos - worldPos.xyz;
   gl_Position = ubo.mvp * vec4(inPosition, 1.0);  
 }
